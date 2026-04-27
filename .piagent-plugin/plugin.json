@@ -1,0 +1,74 @@
+{
+  "id": "feishu",
+  "kind": "transport",
+  "apiVersion": "1",
+  "version": "0.1.0",
+  "displayName": "Feishu",
+  "description": "Feishu IM transport plugin using long connection event delivery and bot message APIs.",
+  "entry": "./dist/index.mjs",
+  "permissions": {
+    "network": ["open.feishu.cn", "open.larksuite.com"]
+  },
+  "contributes": {
+    "transport": {},
+    "settings": {
+      "scope": "transport_account",
+      "supportsMultipleAccounts": false,
+      "fields": [
+        {
+          "key": "appId",
+          "type": "text",
+          "label": "App ID",
+          "required": true,
+          "placeholder": "cli_xxx",
+          "description": "Feishu/Lark app ID from the developer console."
+        },
+        {
+          "key": "appSecret",
+          "type": "secret",
+          "label": "App Secret",
+          "required": true,
+          "description": "Feishu/Lark app secret from the developer console."
+        },
+        {
+          "key": "allowedChatIds",
+          "type": "text",
+          "label": "Allowed Chat IDs",
+          "placeholder": "oc_xxx,oc_yyy",
+          "description": "Optional comma-separated chat IDs. Leave empty to accept all chats."
+        },
+        {
+          "key": "groupAtOnly",
+          "type": "boolean",
+          "label": "Group @ Only",
+          "defaultValue": false,
+          "description": "Only handle group messages that mention the bot."
+        },
+        {
+          "key": "includeBotMessages",
+          "type": "boolean",
+          "label": "Include Bot Messages",
+          "defaultValue": false,
+          "description": "Include messages sent by bots. Usually keep this disabled."
+        },
+        {
+          "key": "domain",
+          "type": "select",
+          "label": "Domain",
+          "defaultValue": "feishu",
+          "options": [
+            {
+              "value": "feishu",
+              "label": "Feishu"
+            },
+            {
+              "value": "lark",
+              "label": "Lark"
+            }
+          ],
+          "description": "Use Feishu for China mainland tenants, Lark for global tenants."
+        }
+      ]
+    }
+  }
+}

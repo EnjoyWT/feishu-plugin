@@ -1,0 +1,30 @@
+{
+  "name": "@piagent/transport-feishu",
+  "version": "0.1.0",
+  "description": "Feishu IM transport plugin for PiAgent.",
+  "type": "module",
+  "private": true,
+  "main": "./dist/index.mjs",
+  "exports": {
+    ".": "./dist/index.mjs"
+  },
+  "files": [
+    "dist",
+    ".piagent-plugin",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "tsx --test test/**/*.test.ts",
+    "check": "npm run build && npm test"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.61.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "tsup": "^8.5.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.3"
+  }
+}
