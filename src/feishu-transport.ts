@@ -1,16 +1,21 @@
 import * as Lark from '@larksuiteoapi/node-sdk'
 import { TransportConnectError } from './piagent-types.js'
 import type {
-  DeliveryCommand,
-  DeliveryResult,
-  InboundEnvelope,
+  ImDeliveryCommand,
+  ImDeliveryPayload,
+  ImDeliveryResult,
+  ImMessageType,
+  ImPluginDiagnostics,
+  ImSessionScope,
+  ImTransportCapabilities,
+  ImTransportInboundEvent,
   PluginLogger,
   PluginManifest,
   TransportAccountStatusChange,
-  TransportCapabilities,
   TransportPluginAccountRuntimeConfig,
-  TransportInboundHandler,
-  TransportPlugin
+  ImTransportPlugin,
+  TransportTargetEntry,
+  TransportTargetListQuery
 } from './piagent-types.js'
 
 export const FEISHU_TRANSPORT_ID = 'feishu'
@@ -26,11 +31,19 @@ type FeishuApiClient = {
         create?: (payload?: unknown) => Promise<FeishuApiResponse>
         reply?: (payload?: unknown) => Promise<FeishuApiResponse>
       }
+      chat?: FeishuChatApi
     }
     message?: {
       create?: (payload?: unknown) => Promise<FeishuApiResponse>
       reply?: (payload?: unknown) => Promise<FeishuApiResponse>
     }
+    chat?: FeishuChatApi
+  }
+  contact?: {
+    v3?: {
+      user?: FeishuContactUserApi
+    }
+    user?: FeishuContactUserApi
   }
 }
 
@@ -58,16 +71,96 @@ type FeishuSdkLike = {
   }
 }
 
-type FeishuApiResponse = {
+type FeishuMessageResponseData = {
+  message_id?: string
+  root_id?: string
+  parent_id?: string
+  thread_id?: string
+}
+
+type FeishuChatItem = {
+  chat_id?: string
+  name?: string
+  description?: string
+  chat_status?: string
+  external?: boolean
+  tenant_key?: string
+  labels?: string[]
+}
+
+type FeishuChatListData = {
+  items?: FeishuChatItem[]
+  page_token?: string
+  has_more?: boolean
+}
+
+type FeishuContactUserStatus = {
+  is_frozen?: boolean
+  is_resigned?: boolean
+  is_activated?: boolean
+  is_exited?: boolean
+  is_unjoin?: boolean
+}
+
+type FeishuContactUserItem = {
+  union_id?: string
+  user_id?: string
+  open_id?: string
+  name?: string
+  en_name?: string
+  nickname?: string
+  email?: string
+  mobile?: string
+  mobile_visible?: boolean
+  status?: FeishuContactUserStatus
+  job_title?: string
+  description?: string
+  department_ids?: string[]
+}
+
+type FeishuContactBatchUserItem = {
+  user_id?: string
+  email?: string
+  mobile?: string
+  status?: FeishuContactUserStatus
+}
+
+type FeishuContactUserListData = {
+  items?: FeishuContactUserItem[]
+  page_token?: string
+  has_more?: boolean
+}
+
+type FeishuContactBatchGetIdData = {
+  user_list?: FeishuContactBatchUserItem[]
+}
+
+type FeishuApiResponse<TData = FeishuMessageResponseData> = {
   code?: number
   msg?: string
-  data?: {
-    message_id?: string
-    root_id?: string
-    parent_id?: string
-    thread_id?: string
-  }
+  data?: TData
 }
+
+type FeishuChatApi = {
+  list?: (payload?: unknown) => Promise<FeishuApiResponse<FeishuChatListData>>
+  search?: (payload?: unknown) => Promise<FeishuApiResponse<FeishuChatListData>>
+}
+
+type FeishuContactUserApi = {
+  batchGetId?: (
+    payload?: unknown
+  ) => Promise<FeishuApiResponse<FeishuContactBatchGetIdData>>
+  list?: (
+    payload?: unknown
+  ) => Promise<FeishuApiResponse<FeishuContactUserListData>>
+}
+
+type FeishuReceiveIdType =
+  | 'open_id'
+  | 'user_id'
+  | 'union_id'
+  | 'email'
+  | 'chat_id'
 
 export type FeishuMessageReceiveEvent = {
   event_id?: string
@@ -106,11 +199,29 @@ export type FeishuMessageReceiveEvent = {
   }
 }
 
+type FeishuMentionItem = NonNullable<
+  FeishuMessageReceiveEvent['message']['mentions']
+>[number]
+
 export type FeishuInboundContext = {
   accountId: string
+  appId?: string | null
   allowedChatIds?: Set<string> | null
   groupAtOnly?: boolean
   includeBotMessages?: boolean
+}
+
+type FeishuInboundDropReason =
+  | 'missing_message_or_chat'
+  | 'chat_not_allowed'
+  | 'bot_message_ignored'
+  | 'unsupported_channel_kind'
+  | 'group_at_required'
+  | 'empty_or_unsupported_content'
+
+type FeishuInboundEventResult = {
+  event: ImTransportInboundEvent | null
+  dropReason?: FeishuInboundDropReason
 }
 
 export type FeishuAccountConfig = {
@@ -318,11 +429,9 @@ const extractInboundText = (
   return null
 }
 
-const resolveChannelKind = (
-  chatType: string | undefined,
-  threadRoutingId: string | null
-): InboundEnvelope['channelKind'] | null => {
-  if (threadRoutingId) return 'thread'
+const resolveChatKind = (
+  chatType: string | undefined
+): ImTransportInboundEvent['chat']['kind'] | null => {
   if (chatType === 'p2p') return 'dm'
   if (chatType === 'group') return 'group'
   return null
@@ -342,100 +451,214 @@ const normalizeReceivedAt = (value: string | number | undefined): string => {
   return new Date().toISOString()
 }
 
-const buildRoutingKey = (
-  accountId: string,
-  tenantKey: string | undefined,
-  chatId: string,
-  threadRoutingId: string | null,
-  channelKind: InboundEnvelope['channelKind']
-): string =>
-  [
-    'feishu',
-    accountId,
-    tenantKey?.trim() || '-',
-    chatId,
-    threadRoutingId || '-',
-    channelKind
-  ].join(':')
-
 const contentLooksMentioned = (
   rawContent: string,
   mentionCount: number
 ): boolean => mentionCount > 0 || rawContent.includes('@_user_')
 
-export const feishuEventToInboundEnvelope = (
+const resolveInboundMessageType = (messageType: string): ImMessageType => {
+  if (messageType === 'text') return 'text'
+  if (messageType === 'post') return 'rich_text'
+  if (messageType === 'image') return 'image'
+  if (messageType === 'file') return 'file'
+  if (messageType === 'interactive') return 'card_callback'
+  return 'system'
+}
+
+const resolveDefaultSessionScope = (
+  chatKind: ImTransportInboundEvent['chat']['kind'],
+  threadId: string | null
+): ImSessionScope => {
+  if (threadId) return 'thread_shared'
+  if (chatKind === 'dm') return 'dm'
+  return 'group_per_member'
+}
+
+const normalizeMentionId = (
+  mention: FeishuMentionItem
+): string =>
+  String(
+    mention.id?.open_id ??
+      mention.id?.user_id ??
+      mention.id?.union_id ??
+      mention.key ??
+      ''
+  ).trim()
+
+const normalizeMentions = (
+  mentions: FeishuMessageReceiveEvent['message']['mentions'] | undefined
+): ImTransportInboundEvent['message']['mentions'] => {
+  const normalized = (mentions ?? [])
+    .map((mention) => {
+      const id = normalizeMentionId(mention)
+      if (!id) return null
+      const name = String(mention.name ?? '').trim()
+      return {
+        id,
+        ...(name ? { name } : {})
+      }
+    })
+    .filter((mention): mention is NonNullable<typeof mention> => Boolean(mention))
+  return normalized.length > 0 ? normalized : undefined
+}
+
+const inboundEventLogMeta = (
+  accountId: string,
+  event: FeishuMessageReceiveEvent
+): Record<string, string> => ({
+  accountId,
+  messageId: String(event.message?.message_id ?? '').trim() || '-',
+  chatId: String(event.message?.chat_id ?? '').trim() || '-',
+  chatType: String(event.message?.chat_type ?? '').trim() || '-',
+  messageType: String(event.message?.message_type ?? '').trim() || '-',
+  senderType: String(event.sender?.sender_type ?? '').trim() || '-'
+})
+
+const buildFeishuInboundEventResult = (
   event: FeishuMessageReceiveEvent,
   context: FeishuInboundContext
-): InboundEnvelope | null => {
+): FeishuInboundEventResult => {
   const messageId = String(event.message?.message_id ?? '').trim()
   const chatId = String(event.message?.chat_id ?? '').trim()
-  if (!messageId || !chatId) return null
+  if (!messageId || !chatId) {
+    return { event: null, dropReason: 'missing_message_or_chat' }
+  }
 
-  if (context.allowedChatIds && !context.allowedChatIds.has(chatId)) return null
+  if (context.allowedChatIds && !context.allowedChatIds.has(chatId)) {
+    return { event: null, dropReason: 'chat_not_allowed' }
+  }
 
   const senderType = String(event.sender?.sender_type ?? '')
     .trim()
     .toLowerCase()
-  if (!context.includeBotMessages && senderType === 'bot') return null
+  if (!context.includeBotMessages && senderType === 'bot') {
+    return { event: null, dropReason: 'bot_message_ignored' }
+  }
 
   const threadRoutingId = String(event.message.thread_id ?? '').trim() || null
-  const channelKind = resolveChannelKind(
-    event.message.chat_type,
-    threadRoutingId
-  )
-  if (!channelKind) return null
+  const chatKind = resolveChatKind(event.message.chat_type)
+  if (!chatKind) {
+    return { event: null, dropReason: 'unsupported_channel_kind' }
+  }
 
   if (
-    channelKind === 'group' &&
+    chatKind === 'group' &&
+    !threadRoutingId &&
     context.groupAtOnly &&
     !contentLooksMentioned(
       event.message.content,
       event.message.mentions?.length ?? 0
     )
   ) {
-    return null
+    return { event: null, dropReason: 'group_at_required' }
   }
 
   const text = extractInboundText(
     event.message.message_type,
     event.message.content
   )
-  if (!text) return null
+  if (!text) {
+    return { event: null, dropReason: 'empty_or_unsupported_content' }
+  }
 
   const replyTargetMessageId =
     String(event.message.root_id ?? '').trim() ||
     (threadRoutingId ? messageId : null)
+  const replyToMessageId =
+    String(event.message.parent_id ?? '').trim() ||
+    String(event.message.root_id ?? '').trim() ||
+    null
+  const tenantId =
+    String(event.tenant_key ?? '').trim() ||
+    String(event.sender.tenant_key ?? '').trim() ||
+    null
+  const senderId = extractSenderId(event)
+  if (!senderId) {
+    return { event: null, dropReason: 'missing_message_or_chat' }
+  }
 
   return {
-    envelopeId: `feishu-message:${messageId}`,
-    transportId: FEISHU_TRANSPORT_ID,
-    transportAccountId: context.accountId,
-    externalMessageId: messageId,
-    externalChatId: chatId,
-    externalThreadId: replyTargetMessageId,
-    externalUserId: extractSenderId(event),
-    channelKind,
-    receivedAt: normalizeReceivedAt(event.message.create_time),
-    text,
-    routingKey: buildRoutingKey(
-      context.accountId,
-      event.tenant_key || event.sender.tenant_key,
-      chatId,
-      threadRoutingId,
-      channelKind
-    )
+    event: {
+      id: `feishu-message:${messageId}`,
+      transportId: FEISHU_TRANSPORT_ID,
+      accountId: context.accountId,
+      receivedAt: normalizeReceivedAt(event.message.create_time),
+      platform: {
+        tenantId,
+        appId: context.appId ?? null,
+        raw: event
+      },
+      chat: {
+        id: chatId,
+        kind: chatKind,
+        tenantId
+      },
+      sender: {
+        id: senderId,
+        tenantId,
+        unionId: event.sender.sender_id?.union_id ?? null,
+        openId: event.sender.sender_id?.open_id ?? null,
+        userId: event.sender.sender_id?.user_id ?? null,
+        isBot: senderType === 'bot'
+      },
+      thread: threadRoutingId
+        ? {
+            id: threadRoutingId,
+            rootMessageId: replyTargetMessageId,
+            replyToMessageId
+          }
+        : null,
+      message: {
+        id: messageId,
+        type: resolveInboundMessageType(event.message.message_type),
+        text,
+        mentions: normalizeMentions(event.message.mentions),
+        raw: event.message
+      },
+      routingHint: {
+        scope: resolveDefaultSessionScope(chatKind, threadRoutingId)
+      }
+    }
   }
 }
 
-const extractOutgoingText = (payload: unknown): string => {
-  if (typeof payload === 'string') return normalizeText(payload)
-  if (!payload || typeof payload !== 'object') return ''
+export const feishuEventToInboundEvent = (
+  event: FeishuMessageReceiveEvent,
+  context: FeishuInboundContext
+): ImTransportInboundEvent | null =>
+  buildFeishuInboundEventResult(event, context).event
 
-  const record = payload as Record<string, unknown>
-  if (typeof record.text === 'string') return normalizeText(record.text)
-  if (typeof record.content === 'string') return normalizeText(record.content)
-
-  return ''
+const extractOutgoingText = (
+  payload: ImDeliveryPayload
+): { text: string; degradeMode: string } => {
+  if (payload.kind === 'text') {
+    return { text: normalizeText(payload.text), degradeMode: 'native' }
+  }
+  if (payload.kind === 'markdown') {
+    return {
+      text: normalizeText(payload.fallbackText || payload.markdown),
+      degradeMode: 'text_fallback'
+    }
+  }
+  if (payload.kind === 'rich_card') {
+    return {
+      text: normalizeText(payload.fallbackText),
+      degradeMode: 'text_fallback'
+    }
+  }
+  if (payload.kind === 'interaction') {
+    return {
+      text: normalizeText(payload.prompt),
+      degradeMode: 'text_fallback'
+    }
+  }
+  if (payload.kind === 'file') {
+    return {
+      text: normalizeText(payload.fallbackText ?? '[feishu:file]'),
+      degradeMode: 'text_fallback'
+    }
+  }
+  return { text: '', degradeMode: 'unsupported' }
 }
 
 const formatUnknown = (value: unknown): string => {
@@ -470,10 +693,38 @@ const resolveMessageApi = (
   }
 }
 
-const assertApiSuccess = (
+const resolveChatApi = (client: FeishuApiClient): FeishuChatApi => {
+  const chatApi = client.im?.v1?.chat ?? client.im?.chat
+  return {
+    list:
+      typeof chatApi?.list === 'function'
+        ? chatApi.list.bind(chatApi)
+        : undefined,
+    search:
+      typeof chatApi?.search === 'function'
+        ? chatApi.search.bind(chatApi)
+        : undefined
+  }
+}
+
+const resolveContactUserApi = (client: FeishuApiClient): FeishuContactUserApi => {
+  const userApi = client.contact?.v3?.user ?? client.contact?.user
+  return {
+    batchGetId:
+      typeof userApi?.batchGetId === 'function'
+        ? userApi.batchGetId.bind(userApi)
+        : undefined,
+    list:
+      typeof userApi?.list === 'function'
+        ? userApi.list.bind(userApi)
+        : undefined
+  }
+}
+
+const assertApiSuccess = <TData>(
   action: string,
-  response: FeishuApiResponse
-): FeishuApiResponse => {
+  response: FeishuApiResponse<TData>
+): FeishuApiResponse<TData> => {
   if ((response.code ?? 0) !== 0) {
     throw new Error(
       `${action} failed (${response.code ?? 'unknown'}): ${response.msg || 'Unknown error'}`
@@ -481,6 +732,218 @@ const assertApiSuccess = (
   }
 
   return response
+}
+
+const normalizeListTargetLimit = (value: number | null | undefined): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 50
+  return Math.max(1, Math.min(Math.trunc(value), 100))
+}
+
+const FEISHU_CONTACT_PAGE_SIZE = 100
+const FEISHU_CONTACT_SEARCH_MAX_PAGES = 5
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MOBILE_PATTERN = /^\+?\d[\d\s().-]{5,}$/
+
+const isEmailQuery = (value: string): boolean => EMAIL_PATTERN.test(value)
+
+const isMobileQuery = (value: string): boolean =>
+  MOBILE_PATTERN.test(value) && !value.includes('@')
+
+const isDirectFeishuReceiverId = (value: string): boolean =>
+  /^(?:ou|on|oc|u)_/.test(value)
+
+const normalizeSearchable = (value: unknown): string =>
+  String(value ?? '')
+    .trim()
+    .toLowerCase()
+
+const hasInactiveUserStatus = (
+  status: FeishuContactUserStatus | undefined
+): boolean =>
+  Boolean(
+    status?.is_resigned ||
+      status?.is_exited ||
+      status?.is_unjoin ||
+      status?.is_frozen
+  )
+
+const contactUserId = (
+  item: FeishuContactUserItem | FeishuContactBatchUserItem
+): string => {
+  const record = item as FeishuContactUserItem
+  return (
+    String(record.open_id ?? '').trim() ||
+    String(record.user_id ?? '').trim() ||
+    String(record.union_id ?? '').trim()
+  )
+}
+
+const normalizeContactDescription = (
+  item: FeishuContactUserItem | FeishuContactBatchUserItem
+): string | undefined => {
+  const record = item as FeishuContactUserItem
+  const parts = [
+    record.email ? `email: ${String(record.email).trim()}` : '',
+    record.mobile ? `mobile: ${String(record.mobile).trim()}` : '',
+    record.job_title ? `title: ${String(record.job_title).trim()}` : '',
+    record.description ? String(record.description).trim() : ''
+  ].filter(Boolean)
+
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+const contactItemToTarget = (
+  accountId: string,
+  item: FeishuContactUserItem | FeishuContactBatchUserItem,
+  fallbackTitle?: string
+): TransportTargetEntry | null => {
+  if (hasInactiveUserStatus(item.status)) return null
+
+  const userId = contactUserId(item)
+  if (!userId) return null
+
+  const record = item as FeishuContactUserItem
+  const title =
+    String(record.name ?? '').trim() ||
+    String(record.nickname ?? '').trim() ||
+    String(record.en_name ?? '').trim() ||
+    String(record.email ?? '').trim() ||
+    String(record.mobile ?? '').trim() ||
+    fallbackTitle?.trim() ||
+    userId
+  const description = normalizeContactDescription(item)
+
+  return {
+    transportId: FEISHU_TRANSPORT_ID,
+    transportAccountId: accountId,
+    externalChatId: userId,
+    externalUserId: userId,
+    channelKind: 'dm',
+    title,
+    ...(description ? { description } : {}),
+    source: 'plugin',
+    targetKind: 'contact'
+  }
+}
+
+const inferReceiveIdType = (
+  receiveId: string,
+  chatKind?: ImDeliveryCommand['audience']['chatKind']
+): FeishuReceiveIdType => {
+  if (/^oc_/.test(receiveId)) return 'chat_id'
+  if (/^ou_/.test(receiveId)) return 'open_id'
+  if (/^on_/.test(receiveId)) return 'union_id'
+  if (isEmailQuery(receiveId)) return 'email'
+  if (chatKind === 'dm') return 'user_id'
+  return 'chat_id'
+}
+
+const directReceiverTarget = (
+  accountId: string,
+  receiveId: string
+): TransportTargetEntry => ({
+  transportId: FEISHU_TRANSPORT_ID,
+  transportAccountId: accountId,
+  externalChatId: receiveId,
+  externalUserId: receiveId,
+  channelKind: 'dm',
+  title: receiveId,
+  description: `direct ${inferReceiveIdType(receiveId, 'dm')} receiver`,
+  source: 'plugin',
+  targetKind: 'contact'
+})
+
+const contactMatchesQuery = (
+  item: FeishuContactUserItem,
+  normalizedQuery: string
+): boolean => {
+  if (!normalizedQuery) return true
+  return [
+    item.name,
+    item.en_name,
+    item.nickname,
+    item.email,
+    item.mobile,
+    item.open_id,
+    item.user_id,
+    item.union_id,
+    item.job_title
+  ].some((value) => normalizeSearchable(value).includes(normalizedQuery))
+}
+
+const dedupeTargets = (
+  targets: TransportTargetEntry[]
+): TransportTargetEntry[] => {
+  const deduped = new Map<string, TransportTargetEntry>()
+  for (const target of targets) {
+    deduped.set(
+      [
+        target.transportId,
+        target.transportAccountId,
+        target.externalChatId,
+        target.externalThreadId || '-',
+        target.channelKind
+      ].join(':'),
+      target
+    )
+  }
+  return [...deduped.values()]
+}
+
+const resolveMessageReceiver = (
+  command: ImDeliveryCommand
+): { receiveId: string; receiveIdType: FeishuReceiveIdType } => {
+  const externalUserId = String(command.audience.externalUserId ?? '').trim()
+  const externalChatId = String(command.audience.externalChatId ?? '').trim()
+  const receiveId =
+    (command.audience.kind === 'user' || command.audience.chatKind === 'dm') &&
+    externalUserId
+      ? externalUserId
+      : externalChatId
+
+  return {
+    receiveId,
+    receiveIdType: inferReceiveIdType(receiveId, command.audience.chatKind)
+  }
+}
+
+const normalizeChatDescription = (item: FeishuChatItem): string | undefined => {
+  const parts = [
+    typeof item.description === 'string' ? item.description.trim() : '',
+    item.external ? 'External chat' : '',
+    typeof item.tenant_key === 'string' && item.tenant_key.trim()
+      ? `Tenant ${item.tenant_key.trim()}`
+      : ''
+  ].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+const chatItemToTarget = (
+  accountId: string,
+  item: FeishuChatItem
+): TransportTargetEntry | null => {
+  const chatId = String(item.chat_id ?? '').trim()
+  if (!chatId) return null
+
+  const status = String(item.chat_status ?? 'normal')
+    .trim()
+    .toLowerCase()
+  if (status === 'dissolved' || status === 'dissolved_save') return null
+
+  const title = String(item.name ?? '').trim() || chatId
+  const description = normalizeChatDescription(item)
+
+  return {
+    transportId: FEISHU_TRANSPORT_ID,
+    transportAccountId: accountId,
+    externalChatId: chatId,
+    channelKind: 'group',
+    title,
+    ...(description ? { description } : {}),
+    source: 'plugin',
+    targetKind: 'group'
+  }
 }
 
 const buildDeliveryUuid = (deliveryId: string): string => {
@@ -514,14 +977,18 @@ const rememberInboundMessage = (
   return true
 }
 
-export class FeishuTransportPlugin implements TransportPlugin {
+export class FeishuTransportPlugin implements ImTransportPlugin {
   readonly metadata = {
     id: FEISHU_TRANSPORT_ID,
     displayName: 'Feishu',
-    version: '0.1.0'
-  }
+    version: '0.1.0',
+    protocolVersion: 2,
+    platformKind: 'feishu'
+  } as const
 
-  private readonly handlers = new Set<TransportInboundHandler>()
+  private readonly handlers = new Set<
+    (event: ImTransportInboundEvent) => Promise<void> | void
+  >()
   private readonly accountStatusHandlers = new Set<
     (status: TransportAccountStatusChange) => Promise<void> | void
   >()
@@ -550,18 +1017,239 @@ export class FeishuTransportPlugin implements TransportPlugin {
       options.resolveAccountConfig ?? resolveFeishuAccountConfig
   }
 
-  getCapabilities(): TransportCapabilities {
+  getCapabilities(_accountId?: string): ImTransportCapabilities {
     return {
       canEditMessage: false,
       canStreamByEdit: false,
       canRenderButtons: false,
       canRenderRichCards: false,
       canReplyInThread: true,
+      canQuoteReply: true,
+      canMentionUsers: true,
       canUploadImage: false,
       canUploadFile: false,
       canCollectStructuredForm: false,
-      maxTextLength: FEISHU_MAX_TEXT_LENGTH
+      canReceiveCardCallbacks: false,
+      maxTextLength: FEISHU_MAX_TEXT_LENGTH,
+      supportedInboundMessageTypes: [
+        'text',
+        'rich_text',
+        'image',
+        'file',
+        'card_callback'
+      ],
+      supportedOutboundPayloadTypes: ['text']
     }
+  }
+
+  getDiagnostics(accountId: string): ImPluginDiagnostics {
+    const observedAt = new Date(this.now()).toISOString()
+    const checks: ImPluginDiagnostics['checks'] = []
+    let config: FeishuAccountConfig | null = null
+
+    try {
+      config = this.resolveAccountConfig(accountId)
+      checks.push({
+        id: 'account_config',
+        status: 'pass',
+        message: 'Feishu account credentials are configured.',
+        observedAt,
+        detail: {
+          domain: config.domain ?? 'feishu',
+          allowedChatCount: config.allowedChatIds?.size ?? null,
+          groupAtOnly: config.groupAtOnly,
+          includeBotMessages: config.includeBotMessages
+        }
+      })
+    } catch (error) {
+      checks.push({
+        id: 'account_config',
+        status: 'fail',
+        message: error instanceof Error ? error.message : String(error),
+        observedAt
+      })
+    }
+
+    const state = this.accountRuntimeStates.get(accountId) ?? 'disconnected'
+    checks.push({
+      id: 'websocket_state',
+      status: state === 'connected' ? 'pass' : state === 'fatal' ? 'fail' : 'warn',
+      message:
+        state === 'connected'
+          ? 'Feishu websocket is connected.'
+          : `Feishu websocket state is ${state}.`,
+      observedAt,
+      detail: { state }
+    })
+
+    checks.push({
+      id: 'capabilities',
+      status: 'pass',
+      message: 'Feishu IM v2 capabilities are available.',
+      observedAt,
+      detail: this.getCapabilities(accountId)
+    })
+
+    const hasFailure = checks.some((check) => check.status === 'fail')
+    const hasWarning = checks.some((check) => check.status === 'warn')
+    return {
+      accountId,
+      status: hasFailure ? 'unavailable' : hasWarning ? 'degraded' : 'healthy',
+      checks
+    }
+  }
+
+  async listTargets(input: TransportTargetListQuery): Promise<TransportTargetEntry[]> {
+    const accountId = String(input.accountId ?? '').trim()
+    if (!accountId) throw new Error('accountId is required')
+
+    if (input.channelKind === 'thread') return []
+
+    const client = this.getOrCreateApiClient(accountId)
+    const query = String(input.query ?? '').trim()
+    const limit = normalizeListTargetLimit(input.limit)
+    const includeGroups = !input.channelKind || input.channelKind === 'group'
+    const includeContacts =
+      input.channelKind === 'dm' ||
+      (!input.channelKind &&
+        Boolean(query) &&
+        (isEmailQuery(query) ||
+          isMobileQuery(query) ||
+          isDirectFeishuReceiverId(query)))
+
+    const targets: TransportTargetEntry[] = []
+    if (includeGroups) {
+      targets.push(...(await this.listGroupTargets(client, accountId, query, limit)))
+    }
+    if (includeContacts) {
+      targets.push(...(await this.listContactTargets(client, accountId, query, limit)))
+    }
+
+    return dedupeTargets(targets).slice(0, limit)
+  }
+
+  private async listGroupTargets(
+    client: FeishuApiClient,
+    accountId: string,
+    query: string,
+    limit: number
+  ): Promise<TransportTargetEntry[]> {
+    const chatApi = resolveChatApi(client)
+
+    const response =
+      query && chatApi.search
+        ? assertApiSuccess(
+            'Feishu chat.search',
+            await chatApi.search({
+              params: {
+                query,
+                page_size: limit,
+                user_id_type: 'open_id'
+              }
+            })
+          )
+        : chatApi.list
+          ? assertApiSuccess(
+              'Feishu chat.list',
+              await chatApi.list({
+                params: {
+                  page_size: limit,
+                  sort_type: 'ByActiveTimeDesc',
+                  user_id_type: 'open_id'
+                }
+              })
+            )
+          : null
+
+    return (response?.data?.items ?? [])
+      .map((item) => chatItemToTarget(accountId, item))
+      .filter((item): item is TransportTargetEntry => Boolean(item))
+  }
+
+  private async listContactTargets(
+    client: FeishuApiClient,
+    accountId: string,
+    query: string,
+    limit: number
+  ): Promise<TransportTargetEntry[]> {
+    const contactApi = resolveContactUserApi(client)
+    const normalizedQuery = normalizeSearchable(query)
+
+    if (query && (isEmailQuery(query) || isMobileQuery(query))) {
+      if (contactApi.batchGetId) {
+        const directTargets = await this.batchResolveContactTargets(
+          contactApi,
+          accountId,
+          query
+        )
+        if (directTargets.length > 0) return directTargets.slice(0, limit)
+      }
+      return [directReceiverTarget(accountId, query)]
+    }
+
+    if (query && isDirectFeishuReceiverId(query)) {
+      return [directReceiverTarget(accountId, query)]
+    }
+
+    if (!contactApi.list) {
+      throw new Error(
+        'Feishu SDK client does not expose contact.user.list API for contact search'
+      )
+    }
+
+    const targets: TransportTargetEntry[] = []
+    let pageToken: string | undefined
+    for (let page = 0; page < FEISHU_CONTACT_SEARCH_MAX_PAGES; page += 1) {
+      const response = assertApiSuccess(
+        'Feishu contact.user.list',
+        await contactApi.list({
+          params: {
+            user_id_type: 'open_id',
+            department_id_type: 'open_department_id',
+            page_size: FEISHU_CONTACT_PAGE_SIZE,
+            ...(pageToken ? { page_token: pageToken } : {})
+          }
+        })
+      )
+
+      for (const item of response.data?.items ?? []) {
+        if (!contactMatchesQuery(item, normalizedQuery)) continue
+        const target = contactItemToTarget(accountId, item)
+        if (target) targets.push(target)
+        if (targets.length >= limit) return targets
+      }
+
+      if (!response.data?.has_more || !response.data.page_token) break
+      pageToken = response.data.page_token
+    }
+
+    return targets
+  }
+
+  private async batchResolveContactTargets(
+    contactApi: FeishuContactUserApi,
+    accountId: string,
+    query: string
+  ): Promise<TransportTargetEntry[]> {
+    if (!contactApi.batchGetId) return []
+
+    const response = assertApiSuccess(
+      'Feishu contact.user.batchGetId',
+      await contactApi.batchGetId({
+        data: {
+          ...(isEmailQuery(query) ? { emails: [query] } : {}),
+          ...(isMobileQuery(query) ? { mobiles: [query] } : {}),
+          include_resigned: false
+        },
+        params: {
+          user_id_type: 'open_id'
+        }
+      })
+    )
+
+    return (response.data?.user_list ?? [])
+      .map((item) => contactItemToTarget(accountId, item, query))
+      .filter((item): item is TransportTargetEntry => Boolean(item))
   }
 
   async validateAccount(accountId: string): Promise<void> {
@@ -598,26 +1286,55 @@ export class FeishuTransportPlugin implements TransportPlugin {
           const connected = this.accounts.get(accountId)
           if (!connected) return
 
-          const envelope = feishuEventToInboundEnvelope(
-            data as FeishuMessageReceiveEvent,
-            {
+          const event = data as FeishuMessageReceiveEvent
+          const meta = inboundEventLogMeta(accountId, event)
+          this.logger.debug('Feishu inbound event received', meta)
+
+          let result: FeishuInboundEventResult
+          try {
+            result = buildFeishuInboundEventResult(event, {
               accountId,
+              appId: connected.config.appId,
               allowedChatIds: connected.config.allowedChatIds,
               groupAtOnly: connected.config.groupAtOnly,
               includeBotMessages: connected.config.includeBotMessages
-            }
-          )
+            })
+          } catch (error) {
+            this.logger.error('Feishu inbound event failed to parse', {
+              ...meta,
+              error: formatUnknown(error)
+            })
+            return
+          }
 
-          if (!envelope) return
+          const inboundEvent = result.event
+          if (!inboundEvent) {
+            this.logger.debug('Feishu inbound event dropped', {
+              ...meta,
+              reason: result.dropReason ?? 'unknown'
+            })
+            return
+          }
 
           const remembered = rememberInboundMessage(
             connected.recentInboundMessageIds,
-            envelope.externalMessageId,
+            inboundEvent.message.id,
             this.now()
           )
-          if (!remembered) return
+          if (!remembered) {
+            this.logger.debug('Feishu inbound event dropped', {
+              ...meta,
+              reason: 'duplicate_message'
+            })
+            return
+          }
 
-          this.enqueueInbound(envelope)
+          this.logger.debug('Feishu inbound event queued', {
+            ...meta,
+            chatKind: inboundEvent.chat.kind,
+            threadId: inboundEvent.thread?.id ?? ''
+          })
+          this.enqueueInbound(inboundEvent)
         }
       })
 
@@ -734,27 +1451,31 @@ export class FeishuTransportPlugin implements TransportPlugin {
     })
   }
 
-  async send(command: DeliveryCommand): Promise<DeliveryResult> {
-    const text = extractOutgoingText(command.payload)
+  async send(command: ImDeliveryCommand): Promise<ImDeliveryResult> {
+    const outgoing = extractOutgoingText(command.payload)
+    const text = outgoing.text
     if (!text) {
       return {
         status: 'failed',
-        error: 'Feishu transport requires a text payload'
+        degradeMode: outgoing.degradeMode,
+        error: 'Feishu transport requires a text-compatible payload'
       }
     }
 
-    const client = this.getOrCreateApiClient(command.transportAccountId)
+    const client = this.getOrCreateApiClient(command.accountId)
     const messageApi = resolveMessageApi(client)
     const content = JSON.stringify({ text })
     const uuid = buildDeliveryUuid(command.deliveryId)
-    const degradeMode = command.mode === 'send' ? 'native' : 'text_fallback'
+    const replyMessageId =
+      String(command.replyContext?.rootMessageId ?? '').trim() ||
+      String(command.audience.externalThreadId ?? '').trim()
 
-    if (command.externalThreadId) {
+    if (command.audience.kind === 'thread' && replyMessageId) {
       const response = assertApiSuccess(
         'Feishu message.reply',
         await messageApi.reply({
           path: {
-            message_id: command.externalThreadId
+            message_id: replyMessageId
           },
           data: {
             content,
@@ -768,8 +1489,16 @@ export class FeishuTransportPlugin implements TransportPlugin {
       return {
         status: 'sent',
         externalMessageId: response.data?.message_id ?? null,
-        degradeMode,
+        degradeMode: outgoing.degradeMode,
         raw: response
+      }
+    }
+
+    const receiver = resolveMessageReceiver(command)
+    if (!receiver.receiveId) {
+      return {
+        status: 'failed',
+        error: 'Feishu transport requires an externalChatId or externalUserId receiver'
       }
     }
 
@@ -777,10 +1506,10 @@ export class FeishuTransportPlugin implements TransportPlugin {
       'Feishu message.create',
       await messageApi.create({
         params: {
-          receive_id_type: 'chat_id'
+          receive_id_type: receiver.receiveIdType
         },
         data: {
-          receive_id: command.externalChatId,
+          receive_id: receiver.receiveId,
           msg_type: 'text',
           content,
           uuid
@@ -791,12 +1520,12 @@ export class FeishuTransportPlugin implements TransportPlugin {
     return {
       status: 'sent',
       externalMessageId: response.data?.message_id ?? null,
-      degradeMode,
+      degradeMode: outgoing.degradeMode,
       raw: response
     }
   }
 
-  onInbound(handler: TransportInboundHandler): () => void {
+  onInbound(handler: (event: ImTransportInboundEvent) => Promise<void> | void): () => void {
     this.handlers.add(handler)
     return () => this.handlers.delete(handler)
   }
@@ -808,12 +1537,12 @@ export class FeishuTransportPlugin implements TransportPlugin {
     return () => this.accountStatusHandlers.delete(handler)
   }
 
-  private enqueueInbound(envelope: InboundEnvelope): void {
+  private enqueueInbound(event: ImTransportInboundEvent): void {
     this.inboundQueue = this.inboundQueue
       .catch(() => undefined)
       .then(async () => {
         for (const handler of this.handlers) {
-          await handler(envelope)
+          await handler(event)
         }
       })
       .catch((error) => {
@@ -1017,7 +1746,7 @@ export const FEISHU_TRANSPORT_MANIFEST: PluginManifest = {
   entry: './dist/index.mjs',
   displayName: 'Feishu',
   description:
-    'Feishu IM transport plugin using long connection event delivery and bot message APIs.',
+    'Feishu IM transport v2 plugin using long connection receive-message v2.0 events (SDK key im.message.receive_v1) and bot message APIs.',
   permissions: {
     network: ['open.feishu.cn', 'open.larksuite.com']
   },
@@ -1055,7 +1784,8 @@ export const FEISHU_TRANSPORT_MANIFEST: PluginManifest = {
           type: 'boolean',
           label: 'Group @ Only',
           defaultValue: false,
-          description: 'Only handle group messages that mention the bot.'
+          description:
+            'Only handle group messages that mention the bot. Requires the Feishu group @ message receive permission.'
         },
         {
           key: 'includeBotMessages',
@@ -1063,7 +1793,7 @@ export const FEISHU_TRANSPORT_MANIFEST: PluginManifest = {
           label: 'Include Bot Messages',
           defaultValue: false,
           description:
-            'Include messages sent by bots. Usually keep this disabled.'
+            'Include messages sent by bots. For group @ messages this requires im:message.group_at_msg.include_bot:readonly.'
         },
         {
           key: 'domain',

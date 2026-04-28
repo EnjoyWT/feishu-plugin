@@ -5,11 +5,11 @@ import {
 } from './feishu-transport.js'
 import type {
   BuiltinPluginModule,
-  TransportPlugin,
+  ImTransportPlugin,
   TransportRegisterContext
 } from './piagent-types.js'
 
-export const register = (ctx: TransportRegisterContext): TransportPlugin =>
+export const register = (ctx: TransportRegisterContext): ImTransportPlugin =>
   new FeishuTransportPlugin({
     logger: ctx.logger,
     resolveAccountConfig: (accountId) =>
@@ -20,7 +20,7 @@ export const register = (ctx: TransportRegisterContext): TransportPlugin =>
   })
 
 export const feishuTransportModule: BuiltinPluginModule<
-  TransportPlugin,
+  ImTransportPlugin,
   TransportRegisterContext
 > = {
   manifest: FEISHU_TRANSPORT_MANIFEST,

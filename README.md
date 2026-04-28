@@ -1,6 +1,6 @@
 # Feishu Transport Plugin
 
-这是一个给 PiAgent 用的飞书 IM transport 插件仓库。它按 PiAgent 当前的 external transport v1 规范实现了两条链路：
+这是一个给 PiAgent 用的飞书 IM transport 插件仓库。它按 PiAgent 当前的 IM transport v2 插件协议实现两条链路：
 
 - 入站：通过飞书官方 Node SDK 的长连接模式接收 `im.message.receive_v1`
 - 出站：通过飞书官方消息 API 发送文本消息，并在有 thread 上下文时走回复接口
@@ -10,8 +10,14 @@
 - 支持 `text` 入站消息
 - 对 `post` 等可解析文本内容做尽量提取
 - 对图片、文件、卡片等非文本入站先降级成占位文本
+- 入站事件导出为 PiAgent IM v2 contract，包含 `protocolVersion: 2`、平台、chat、sender、thread、message 和 routing hint
+- 支持插件自检 `getDiagnostics(accountId)`，用于 PiAgent diagnostics 汇总账号配置、websocket 状态和能力声明
+- 支持通过 `imTool list_targets` 查询机器人可见群聊
+- 支持通过邮箱/手机号精确解析私聊联系人
+- 支持在可见通讯录范围内按姓名、邮箱、手机号、用户 ID 搜索私聊联系人
 - 支持按 `chat_id + thread_id` 进行会话路由
 - 支持将 thread 消息回复到飞书话题内
+- 支持按 `chat_id`、`open_id`、`user_id`、`union_id`、`email` 发送文本消息
 - 支持在 PiAgent 插件设置页配置一套飞书应用凭证
 
 ## 仓库结构
@@ -47,22 +53,78 @@ PiAgent 加载这个插件时，真正读取的是 `.piagent-plugin/plugin.json`
 
 - 应用类型：企业自建应用
 - 开启机器人能力
-- 开启事件订阅，并订阅 `im.message.receive_v1`
+- 开启事件订阅，在事件配置里添加「接收消息 v2.0」
+  - 飞书控制台展示的是事件名称；Node SDK 注册 key 是 `im.message.receive_v1`
 - 事件接收方式使用长连接
 - 至少具备消息接收与发送相关权限
 
 推荐最小集合：
 
 - 单聊接收：`im:message.p2p_msg:readonly`
-- 群聊接收：`im:message.group_at_msg:readonly` 或更高权限
+- 群聊 @ 机器人接收：`im:message.group_at_msg:readonly`
+- 群聊 @ 机器人接收且包含机器人发送的消息：`im:message.group_at_msg.include_bot:readonly`
+  - 只有需要处理其他机器人发出的群聊 @ 消息时才打开插件设置里的 `includeBotMessages`
 - 发消息：`im:message` / `im:message:send_as_bot` 中任一可用权限
+- 查询群聊与联系人需要额外开通对应的群聊/通讯录可见范围和 API 权限。若权限不足，PiAgent 会显示飞书 API 返回的错误，而不是静默返回空列表。
+
+## 目标查询与发送
+
+查询群聊：
+
+```json
+{
+  "action": "list_targets",
+  "transportId": "feishu",
+  "accountId": "default",
+  "channelKind": "group",
+  "query": "群名关键字"
+}
+```
+
+查询私聊联系人：
+
+```json
+{
+  "action": "list_targets",
+  "transportId": "feishu",
+  "accountId": "default",
+  "channelKind": "dm",
+  "query": "alice@example.com"
+}
+```
+
+发送群聊消息：
+
+```json
+{
+  "action": "send_message",
+  "transportId": "feishu",
+  "accountId": "default",
+  "externalChatId": "oc_xxx",
+  "channelKind": "group",
+  "text": "hello"
+}
+```
+
+发送私聊消息：
+
+```json
+{
+  "action": "send_message",
+  "transportId": "feishu",
+  "accountId": "default",
+  "externalUserId": "ou_xxx",
+  "channelKind": "dm",
+  "text": "hello"
+}
+```
 
 ## 开发
 
 ```bash
-npm install
-npm run build
-npm test
+pnpm install
+pnpm run build
+pnpm test
 ```
 
 ## 安装到 PiAgent

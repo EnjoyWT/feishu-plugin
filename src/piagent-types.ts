@@ -82,11 +82,96 @@ export type BuiltinPluginModule<
 
 export type ConversationChannelKind = 'dm' | 'group' | 'thread'
 
+export type ImChatKind = 'dm' | 'group' | 'channel'
+
+export type ImSessionScope =
+  | 'dm'
+  | 'group_shared'
+  | 'group_per_member'
+  | 'thread_shared'
+  | 'thread_per_member'
+
+export type ImMessageType =
+  | 'text'
+  | 'rich_text'
+  | 'image'
+  | 'file'
+  | 'card_callback'
+  | 'reaction'
+  | 'system'
+
+export type ImTransportPlatformKind =
+  | 'feishu'
+  | 'telegram'
+  | 'slack'
+  | 'wecom'
+  | 'desktop'
+  | 'generic'
+
 export type AttachmentRef = {
   kind?: string
   url?: string
   fileName?: string
   mimeType?: string
+}
+
+export type ImMention = {
+  id: string
+  name?: string | null
+  isBot?: boolean
+}
+
+export type ImAttachment = {
+  id: string
+  mimeType: string
+  name?: string | null
+  sizeBytes?: number | null
+  url?: string | null
+  raw?: unknown
+}
+
+export type ImTransportInboundEvent = {
+  id: string
+  transportId: string
+  accountId: string
+  receivedAt: string
+  platform: {
+    tenantId?: string | null
+    appId?: string | null
+    raw?: unknown
+  }
+  chat: {
+    id: string
+    kind: ImChatKind
+    title?: string | null
+    tenantId?: string | null
+  }
+  sender: {
+    id: string
+    displayName?: string | null
+    tenantId?: string | null
+    unionId?: string | null
+    openId?: string | null
+    userId?: string | null
+    isBot?: boolean
+  }
+  thread?: {
+    id: string
+    rootMessageId?: string | null
+    replyToMessageId?: string | null
+  } | null
+  message: {
+    id: string
+    type: ImMessageType
+    text?: string | null
+    mentions?: ImMention[]
+    attachments?: ImAttachment[]
+    raw?: unknown
+  }
+  routingHint?: {
+    scope?: ImSessionScope
+    forceNewConversation?: boolean
+  }
 }
 
 export type InboundEnvelope = {
@@ -103,6 +188,26 @@ export type InboundEnvelope = {
   text?: string
   attachments?: AttachmentRef[]
   routingKey?: string
+}
+
+export type TransportTargetEntry = {
+  transportId: string
+  transportAccountId: string
+  externalChatId: string
+  externalThreadId?: string | null
+  externalUserId?: string | null
+  channelKind: ConversationChannelKind
+  title: string
+  description?: string
+  source: 'plugin'
+  targetKind?: 'contact' | 'dm' | 'group' | 'thread' | 'channel'
+}
+
+export type TransportTargetListQuery = {
+  accountId: string
+  query?: string | null
+  limit?: number | null
+  channelKind?: ConversationChannelKind | null
 }
 
 export type TransportCapabilityDegradeMode =
@@ -123,7 +228,57 @@ export type TransportCapabilities = {
   maxTextLength?: number
 }
 
+export type ImTransportCapabilities = TransportCapabilities & {
+  canQuoteReply: boolean
+  canMentionUsers: boolean
+  canReceiveCardCallbacks: boolean
+  supportedInboundMessageTypes: string[]
+  supportedOutboundPayloadTypes: string[]
+}
+
 export type DeliveryMode = 'send' | 'edit' | 'append' | 'typing' | 'upload'
+
+export type ImDeliveryPayload =
+  | { kind: 'text'; text: string }
+  | { kind: 'markdown'; markdown: string; fallbackText: string }
+  | { kind: 'rich_card'; card: unknown; fallbackText: string }
+  | { kind: 'interaction'; interactionId: string; prompt: string; options?: ImDeliveryOption[] }
+  | { kind: 'file'; attachmentId: string; fallbackText?: string | null }
+  | { kind: 'typing' }
+
+export type ImDeliveryOption = {
+  id: string
+  label: string
+  description?: string | null
+}
+
+export type ImDeliveryCommand = {
+  deliveryId: string
+  conversationId: string
+  bindingId: string
+  transportId: string
+  accountId: string
+  diagnosticTraceId?: string | null
+  audience: {
+    kind: 'chat' | 'thread' | 'user'
+    chatKind?: ImChatKind | null
+    externalChatId: string
+    externalThreadId?: string | null
+    externalUserId?: string | null
+  }
+  replyContext?: {
+    replyToMessageId?: string | null
+    rootMessageId?: string | null
+    mentionUserIds?: string[]
+  }
+  payload: ImDeliveryPayload
+  policy: {
+    preferThread: boolean
+    splitLongText: boolean
+    allowCardFallback: boolean
+    silent?: boolean
+  }
+}
 
 export type DeliveryCommand = {
   deliveryId: string
@@ -133,6 +288,8 @@ export type DeliveryCommand = {
   transportAccountId: string
   externalChatId: string
   externalThreadId?: string | null
+  externalUserId?: string | null
+  channelKind?: ConversationChannelKind | null
   mode: DeliveryMode
   payload: unknown
 }
@@ -145,10 +302,38 @@ export type DeliveryResult = {
   raw?: unknown
 }
 
+export type ImDeliveryResult = {
+  status: 'sent' | 'failed'
+  externalMessageId?: string | null
+  degradeMode?: string | null
+  retryable?: boolean
+  error?: string | null
+  raw?: unknown
+}
+
+export type ImDiagnosticStatus = 'pass' | 'warn' | 'fail'
+
+export type ImPluginDiagnostics = {
+  status: 'healthy' | 'degraded' | 'unavailable' | 'unknown'
+  accountId: string
+  checks: Array<{
+    id: string
+    status: ImDiagnosticStatus
+    message: string
+    observedAt: string
+    detail?: unknown
+  }>
+}
+
 export type TransportMetadata = {
   id: string
   displayName: string
   version: string
+}
+
+export type ImTransportMetadata = TransportMetadata & {
+  protocolVersion: 2
+  platformKind: ImTransportPlatformKind
 }
 
 export type TransportInboundHandler = (
@@ -192,6 +377,9 @@ export type TransportPlugin = {
   getCapabilities(
     accountId: string
   ): Promise<TransportCapabilities> | TransportCapabilities
+  listTargets?(
+    input: TransportTargetListQuery
+  ): Promise<TransportTargetEntry[]> | TransportTargetEntry[]
   validateAccount?(accountId: string): Promise<void> | void
   connect(accountId: string): Promise<void> | void
   disconnect(accountId: string): Promise<void> | void
@@ -200,6 +388,18 @@ export type TransportPlugin = {
   onAccountStatusChange?(
     handler: (status: TransportAccountStatusChange) => Promise<void> | void
   ): () => void
+}
+
+export type ImTransportPlugin = {
+  metadata: ImTransportMetadata
+  getCapabilities(
+    accountId: string
+  ): Promise<ImTransportCapabilities> | ImTransportCapabilities
+  getDiagnostics(accountId: string): Promise<ImPluginDiagnostics> | ImPluginDiagnostics
+  connect(accountId: string): Promise<void> | void
+  disconnect(accountId: string): Promise<void> | void
+  send(command: ImDeliveryCommand): Promise<ImDeliveryResult> | ImDeliveryResult
+  onInbound(handler: (event: ImTransportInboundEvent) => Promise<void> | void): () => void
 }
 
 export type TransportRegisterContext = PluginRegisterContext & {

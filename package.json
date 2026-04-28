@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsup",
     "test": "tsx --test test/**/*.test.ts",
-    "check": "npm run build && npm test"
+    "check": "pnpm run build && pnpm test"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.61.1"

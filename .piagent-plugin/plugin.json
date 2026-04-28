@@ -4,7 +4,7 @@
   "apiVersion": "1",
   "version": "0.1.0",
   "displayName": "Feishu",
-  "description": "Feishu IM transport plugin using long connection event delivery and bot message APIs.",
+  "description": "Feishu IM transport v2 plugin using long connection receive-message v2.0 events (SDK key im.message.receive_v1) and bot message APIs.",
   "entry": "./dist/index.mjs",
   "permissions": {
     "network": ["open.feishu.cn", "open.larksuite.com"]
@@ -42,14 +42,14 @@
           "type": "boolean",
           "label": "Group @ Only",
           "defaultValue": false,
-          "description": "Only handle group messages that mention the bot."
+          "description": "Only handle group messages that mention the bot. Requires the Feishu group @ message receive permission."
         },
         {
           "key": "includeBotMessages",
           "type": "boolean",
           "label": "Include Bot Messages",
           "defaultValue": false,
-          "description": "Include messages sent by bots. Usually keep this disabled."
+          "description": "Include messages sent by bots. For group @ messages this requires im:message.group_at_msg.include_bot:readonly."
         },
         {
           "key": "domain",
