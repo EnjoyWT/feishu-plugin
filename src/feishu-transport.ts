@@ -5,7 +5,7 @@ import type {
   ImDeliveryPayload,
   ImDeliveryResult,
   ImMessageType,
-  ImPluginDiagnostics,
+  ImPluginDoctor,
   ImSessionScope,
   ImTransportCapabilities,
   ImTransportInboundEvent,
@@ -1042,9 +1042,9 @@ export class FeishuTransportPlugin implements ImTransportPlugin {
     }
   }
 
-  getDiagnostics(accountId: string): ImPluginDiagnostics {
+  getDoctor(accountId: string): ImPluginDoctor {
     const observedAt = new Date(this.now()).toISOString()
-    const checks: ImPluginDiagnostics['checks'] = []
+    const checks: ImPluginDoctor['checks'] = []
     let config: FeishuAccountConfig | null = null
 
     try {

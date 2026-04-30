@@ -11,7 +11,7 @@
 - 对 `post` 等可解析文本内容做尽量提取
 - 对图片、文件、卡片等非文本入站先降级成占位文本
 - 入站事件导出为 PiAgent IM v2 contract，包含 `protocolVersion: 2`、平台、chat、sender、thread、message 和 routing hint
-- 支持插件自检 `getDiagnostics(accountId)`，用于 PiAgent diagnostics 汇总账号配置、websocket 状态和能力声明
+- 支持插件自检 `getDoctor(accountId)`，用于 PiAgent doctor 汇总账号配置、websocket 状态和能力声明
 - 支持通过 `imTool list_targets` 查询机器人可见群聊
 - 支持通过邮箱/手机号精确解析私聊联系人
 - 支持在可见通讯录范围内按姓名、邮箱、手机号、用户 ID 搜索私聊联系人

@@ -535,7 +535,7 @@ var FeishuTransportPlugin = class {
       supportedOutboundPayloadTypes: ["text"]
     };
   }
-  getDiagnostics(accountId) {
+  getDoctor(accountId) {
     const observedAt = new Date(this.now()).toISOString();
     const checks = [];
     let config = null;

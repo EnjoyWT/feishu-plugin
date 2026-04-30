@@ -63,7 +63,7 @@ test('resolveFeishuAccountConfig throws fatal connect error when credentials are
   )
 })
 
-test('FeishuTransportPlugin exposes IM v2 metadata, capabilities, and diagnostics', () => {
+test('FeishuTransportPlugin exposes IM v2 metadata, capabilities, and doctor', () => {
   const plugin = new FeishuTransportPlugin({
     logger: noopLogger,
     now: () => 1710000000000,
@@ -96,13 +96,13 @@ test('FeishuTransportPlugin exposes IM v2 metadata, capabilities, and diagnostic
   ])
   assert.deepEqual(capabilities.supportedOutboundPayloadTypes, ['text'])
 
-  const diagnostics = plugin.getDiagnostics('default')
-  assert.equal(diagnostics.status, 'degraded')
-  assert.equal(diagnostics.accountId, 'default')
-  assert.equal(diagnostics.checks[0]?.id, 'account_config')
-  assert.equal(diagnostics.checks[0]?.status, 'pass')
-  assert.equal(diagnostics.checks[1]?.id, 'websocket_state')
-  assert.equal(diagnostics.checks[1]?.status, 'warn')
+  const doctor = plugin.getDoctor('default')
+  assert.equal(doctor.status, 'degraded')
+  assert.equal(doctor.accountId, 'default')
+  assert.equal(doctor.checks[0]?.id, 'account_config')
+  assert.equal(doctor.checks[0]?.status, 'pass')
+  assert.equal(doctor.checks[1]?.id, 'websocket_state')
+  assert.equal(doctor.checks[1]?.status, 'warn')
 })
 
 test('feishuEventToInboundEvent maps thread routing and reply target separately', () => {
